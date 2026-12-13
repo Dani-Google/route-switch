@@ -228,8 +228,10 @@ func runGatewayE(cmd *cobra.Command, configManager *config.SimpleConfigManager, 
 		DatasetStore:  datasetStore,
 	}
 
+	addr := resolveGatewayAddr(cmd.Flags().Changed("addr"), gatewayAddr, appConfig.Gateway.Addr)
+
 	gatewayConfig := &gateway.GatewayConfig{
-		Addr:                 gatewayAddr,
+		Addr:                 addr,
 		LoadBalancerStrategy: gateway.LoadBalancerStrategy(configManager.GetConfig().Gateway.Strategy),
 		OptimizationEnabled:  configManager.GetConfig().Gateway.Optimization.Enabled,
 		OptimizationInterval: time.Duration(configManager.GetConfig().Gateway.Optimization.Interval) * time.Second,
@@ -270,13 +272,22 @@ func runGatewayE(cmd *cobra.Command, configManager *config.SimpleConfigManager, 
 
 	gw.RegisterProvider(providerAlias, provider)
 
-	fmt.Printf("Starting route-switch gateway on %s\n", gatewayAddr)
+	fmt.Printf("Starting route-switch gateway on %s\n", addr)
 	fmt.Println("Gateway is ready to handle requests...")
 
 	if err := gw.Start(); err != nil {
 		return fmt.Errorf("starting gateway: %w", err)
 	}
 	return nil
+}
+
+// resolveGatewayAddr picks the listen address: an explicit --addr wins, then
+// gateway.addr from the config file, then the --addr default (":8080").
+func resolveGatewayAddr(flagSet bool, flagValue, configValue string) string {
+	if !flagSet && strings.TrimSpace(configValue) != "" {
+		return strings.TrimSpace(configValue)
+	}
+	return flagValue
 }
 
 func newModelProvider(providerAlias string, cfg *config.Config) (models.ModelProvider, error) {
@@ -342,7 +353,7 @@ func init() {
 	rootCmd.Flags().BoolVarP(&optimizePrompt, "optimize-prompt", "o", false, "Optimize the given prompt for the specified model")
 	rootCmd.Flags().BoolVarP(&findBestModel, "find-best-model", "f", false, "Find the best model and optimized prompt combination")
 	rootCmd.Flags().BoolVarP(&startGateway, "gateway", "g", false, "Start as a gateway server")
-	rootCmd.Flags().StringVarP(&gatewayAddr, "addr", "a", ":8080", "Gateway server address")
+	rootCmd.Flags().StringVarP(&gatewayAddr, "addr", "a", ":8080", "Gateway server address (overrides gateway.addr in the config)")
 	rootCmd.Flags().StringVar(&evalStrategy, "evaluation-strategy", "", "Override evaluation strategy (similarity, keyword, exact)")
 	rootCmd.Flags().BoolVarP(&help, "help", "h", false, "Display help information")
 }
