@@ -12,6 +12,7 @@ import (
 	"github.com/goodput-dev/route-switch/internal/analytics"
 	"github.com/goodput-dev/route-switch/internal/models"
 	"github.com/goodput-dev/route-switch/internal/storage/dataset"
+	"github.com/goodput-dev/route-switch/internal/utils"
 )
 
 // Request represents an incoming request to the gateway
@@ -184,6 +185,7 @@ func (ps *ProxyServer) handleChatCompletions(w http.ResponseWriter, r *http.Requ
 		ps.recordAnalyticsEntry(ctx, &effectiveCombination, duration, false, 0, 0, 0, map[string]interface{}{
 			"error": err.Error(),
 		})
+		logChatCompletion(&effectiveCombination, http.StatusInternalServerError, duration, transformedReq.Stream, 0, 0, 0, err)
 		http.Error(w, fmt.Sprintf("Provider error: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -201,6 +203,7 @@ func (ps *ProxyServer) handleChatCompletions(w http.ResponseWriter, r *http.Requ
 		"output_tokens":    outputTokens,
 	}, transformedReq.Variables)
 	ps.recordAnalyticsEntry(ctx, &effectiveCombination, duration, true, cost, inputTokens, outputTokens, transformedReq.Metadata)
+	logChatCompletion(&effectiveCombination, http.StatusOK, duration, transformedReq.Stream, inputTokens, outputTokens, cost, nil)
 
 	// Send response (support streaming)
 	if transformedReq.Stream {
@@ -211,6 +214,30 @@ func (ps *ProxyServer) handleChatCompletions(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(response)
+}
+
+// logChatCompletion writes one structured log line per model call made for
+// /v1/chat/completions: which combination answered, how long the provider
+// took, the estimated tokens and cost, or the provider error.
+func logChatCompletion(c *PromptCombination, status int, duration time.Duration, stream bool, inputTokens, outputTokens int, cost float64, err error) {
+	args := []any{
+		"combination", c.ID,
+		"template_id", c.TemplateID,
+		"provider", c.Provider,
+		"model", c.Model,
+		"status", status,
+		"latency_ms", duration.Milliseconds(),
+		"stream", stream,
+	}
+	if err != nil {
+		utils.Warn("chat_completion", append(args, "error", err.Error())...)
+		return
+	}
+	utils.Info("chat_completion", append(args,
+		"input_tokens", inputTokens,
+		"output_tokens", outputTokens,
+		"cost_usd", cost,
+	)...)
 }
 
 // transformRequest transforms the incoming request using the optimized prompt
