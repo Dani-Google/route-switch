@@ -402,3 +402,11 @@ func (f *fakeAnalyticsStore) QuerySystemStats(ctx context.Context) (*analytics.S
 }
 
 func (f *fakeAnalyticsStore) Close() error { return nil }
+
+func TestProxyServerWriteTimeoutExceedsUpstream(t *testing.T) {
+	registry := NewPromptRegistry()
+	proxy := NewProxyServer(registry, NewLoadBalancer(registry, RoundRobinStrategy), ":0", nil, nil)
+	if proxy.server.WriteTimeout <= 120*time.Second {
+		t.Fatalf("WriteTimeout %v must exceed the 120s upstream timeout", proxy.server.WriteTimeout)
+	}
+}
