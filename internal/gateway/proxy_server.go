@@ -79,11 +79,11 @@ type ProxyServer struct {
 func NewProxyServer(registry *PromptRegistry, loadBalancer *LoadBalancer, addr string, datasetStore dataset.DatasetStore, analyticsStore analytics.AnalyticsStore) *ProxyServer {
 	mux := http.NewServeMux()
 	ps := &ProxyServer{
-		registry:     registry,
-		loadBalancer: loadBalancer,
-		providers:    make(map[string]models.ModelProvider),
-		addr: addr,
-		datasetStore: datasetStore,
+		registry:       registry,
+		loadBalancer:   loadBalancer,
+		providers:      make(map[string]models.ModelProvider),
+		addr:           addr,
+		datasetStore:   datasetStore,
 		analyticsStore: analyticsStore,
 		mux:            mux,
 	}
