@@ -383,14 +383,24 @@ func (ps *ProxyServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 func (ps *ProxyServer) handleStorageHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
 
+	// A store that is not configured is "unavailable" and does not fail the
+	// check; a configured store that errors makes the endpoint unhealthy.
+	healthy := true
 	datasetStatus := "unavailable"
 	if ps.datasetStore != nil {
 		if _, err := ps.datasetStore.TotalCount(ctx, "__health__"); err == nil {
 			datasetStatus = "ok"
+		} else {
+			datasetStatus = "error"
+			healthy = false
 		}
 	}
 
@@ -398,10 +408,19 @@ func (ps *ProxyServer) handleStorageHealth(w http.ResponseWriter, r *http.Reques
 	if ps.analyticsStore != nil {
 		if _, err := ps.analyticsStore.QuerySystemStats(ctx); err == nil {
 			analyticsStatus = "ok"
+		} else {
+			analyticsStatus = "error"
+			healthy = false
 		}
 	}
 
+	status := "healthy"
+	if !healthy {
+		status = "unhealthy"
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}
 	json.NewEncoder(w).Encode(map[string]string{
+		"status":    status,
 		"dataset":   datasetStatus,
 		"analytics": analyticsStatus,
 	})
