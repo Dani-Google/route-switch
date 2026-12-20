@@ -98,7 +98,10 @@ Basic readiness probe.
 
 ### GET /health/storage
 
-Verify dataset and analytics backends.
+Verify dataset and analytics backends. Each backend is `"ok"` when it answers,
+`"error"` when a configured store fails its query, and `"unavailable"` when it
+is not configured. An unconfigured store does not fail the check; a configured
+store returning an error makes the response `503` with `"status": "unhealthy"`.
 
 **Response:**
 
