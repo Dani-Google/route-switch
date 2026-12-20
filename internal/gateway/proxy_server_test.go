@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/goodput-dev/route-switch/internal/analytics"
 	"github.com/goodput-dev/route-switch/internal/models"
+	"github.com/goodput-dev/route-switch/internal/storage/dataset"
 )
 
 type TestModelProvider struct {
@@ -419,7 +421,26 @@ func TestProxyServer_StatusEndpoint(t *testing.T) {
 type fakeAnalyticsStore struct {
 	promptStats *analytics.PromptStats
 	systemStats *analytics.SystemStats
+	err         error
 }
+
+type fakeDatasetStore struct {
+	err error
+}
+
+func (f *fakeDatasetStore) AddRecord(ctx context.Context, promptID string, record *dataset.Record) error {
+	return nil
+}
+
+func (f *fakeDatasetStore) ListRecent(ctx context.Context, promptID string, limit int) ([]*dataset.Record, error) {
+	return nil, nil
+}
+
+func (f *fakeDatasetStore) TotalCount(ctx context.Context, promptID string) (int64, error) {
+	return 0, f.err
+}
+
+func (f *fakeDatasetStore) Close() error { return nil }
 
 func (f *fakeAnalyticsStore) RecordInvocation(ctx context.Context, record *analytics.InvocationRecord) error {
 	return nil
@@ -430,7 +451,7 @@ func (f *fakeAnalyticsStore) QueryPromptStats(ctx context.Context, filter analyt
 }
 
 func (f *fakeAnalyticsStore) QuerySystemStats(ctx context.Context) (*analytics.SystemStats, error) {
-	return f.systemStats, nil
+	return f.systemStats, f.err
 }
 
 func (f *fakeAnalyticsStore) Close() error { return nil }
@@ -440,5 +461,86 @@ func TestProxyServerWriteTimeoutExceedsUpstream(t *testing.T) {
 	proxy := NewProxyServer(registry, NewLoadBalancer(registry, RoundRobinStrategy), ":0", nil, nil)
 	if proxy.server.WriteTimeout <= 120*time.Second {
 		t.Fatalf("WriteTimeout %v must exceed the 120s upstream timeout", proxy.server.WriteTimeout)
+	}
+}
+
+func TestProxyServer_StorageHealth(t *testing.T) {
+	registry := NewPromptRegistry()
+	loadBalancer := NewLoadBalancer(registry, RoundRobinStrategy)
+	storeErr := errors.New("store unavailable")
+
+	tests := []struct {
+		name       string
+		proxy      *ProxyServer
+		method     string
+		wantCode   int
+		wantStatus string
+		wantFields map[string]string
+	}{
+		{
+			name:       "both stores healthy",
+			proxy:      NewProxyServer(registry, loadBalancer, ":0", &fakeDatasetStore{}, &fakeAnalyticsStore{}),
+			method:     http.MethodGet,
+			wantCode:   http.StatusOK,
+			wantStatus: "healthy",
+			wantFields: map[string]string{"dataset": "ok", "analytics": "ok"},
+		},
+		{
+			name:       "dataset store error",
+			proxy:      NewProxyServer(registry, loadBalancer, ":0", &fakeDatasetStore{err: storeErr}, &fakeAnalyticsStore{}),
+			method:     http.MethodGet,
+			wantCode:   http.StatusServiceUnavailable,
+			wantStatus: "unhealthy",
+			wantFields: map[string]string{"dataset": "error", "analytics": "ok"},
+		},
+		{
+			name:       "analytics store error",
+			proxy:      NewProxyServer(registry, loadBalancer, ":0", &fakeDatasetStore{}, &fakeAnalyticsStore{err: storeErr}),
+			method:     http.MethodGet,
+			wantCode:   http.StatusServiceUnavailable,
+			wantStatus: "unhealthy",
+			wantFields: map[string]string{"dataset": "ok", "analytics": "error"},
+		},
+		{
+			name:       "nil stores do not fail",
+			proxy:      NewProxyServer(registry, loadBalancer, ":0", nil, nil),
+			method:     http.MethodGet,
+			wantCode:   http.StatusOK,
+			wantStatus: "healthy",
+			wantFields: map[string]string{"dataset": "unavailable", "analytics": "unavailable"},
+		},
+		{
+			name:     "non-GET method",
+			proxy:    NewProxyServer(registry, loadBalancer, ":0", nil, nil),
+			method:   http.MethodPost,
+			wantCode: http.StatusMethodNotAllowed,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/health/storage", nil)
+			rr := httptest.NewRecorder()
+			tc.proxy.handleStorageHealth(rr, req)
+
+			if rr.Code != tc.wantCode {
+				t.Fatalf("status code: got %v want %v (body %s)", rr.Code, tc.wantCode, rr.Body.String())
+			}
+			if tc.wantStatus == "" {
+				return
+			}
+			var body map[string]string
+			if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+				t.Fatalf("unmarshal response: %v", err)
+			}
+			if body["status"] != tc.wantStatus {
+				t.Errorf("status: got %q want %q", body["status"], tc.wantStatus)
+			}
+			for field, want := range tc.wantFields {
+				if body[field] != want {
+					t.Errorf("%s: got %q want %q", field, body[field], want)
+				}
+			}
+		})
 	}
 }
